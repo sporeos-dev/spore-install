@@ -197,6 +197,28 @@ step "Symlinking hyphae to /usr/local/bin"
 
 ln -sf "${APP_SUPPORT}/store/hyphae/hyphae" /usr/local/bin/hyphae
 success "Symlinked: /usr/local/bin/hyphae → store/hyphae/hyphae"
+
+# SELinux treats /var/lib contents as data unless executable paths are labeled.
+if command -v selinuxenabled &>/dev/null && selinuxenabled; then
+    step "Labeling executables for SELinux"
+    command -v semanage &>/dev/null \
+        || die "semanage is required on SELinux hosts. Install policycoreutils-python-utils and retry."
+    command -v restorecon &>/dev/null || die "restorecon is required on SELinux hosts."
+
+    EXEC_PATTERN="${APP_SUPPORT}/(spored|store/[^/]+/(spore-shell|spore-witness|spore-log|spore|spore-dialog|hyphae|store))"
+    LOCAL_CONTEXTS="$(semanage fcontext -l -C)"
+    if awk '{print $1}' <<< "$LOCAL_CONTEXTS" | grep -Fxq "$EXEC_PATTERN"; then
+        semanage fcontext -m -t bin_t "$EXEC_PATTERN"
+    else
+        semanage fcontext -a -t bin_t "$EXEC_PATTERN"
+    fi
+    restorecon -v "${APP_SUPPORT}/spored"
+    for node in "${NODES[@]}"; do
+        restorecon -v "${APP_SUPPORT}/store/${node}/${node}"
+    done
+    success "Persistent SELinux executable labels applied"
+fi
+
 # ---------------------------------------------------------------------------
 step "Installing hub manifest"
 
@@ -356,7 +378,31 @@ fi
 step "Starting systemd service (${SERVICE_LABEL})"
 
 systemctl restart ${SERVICE_LABEL}.service
-success "systemd service ${SERVICE_LABEL}.service started"
+
+for ((attempt = 0; attempt < 30; attempt++)); do
+    if systemctl is-active --quiet "${SERVICE_LABEL}.service" \
+        && [[ -S "${APP_SUPPORT}/spore.sock" ]]; then
+        break
+    fi
+    sleep 1
+done
+sleep 2
+if ! systemctl is-active --quiet "${SERVICE_LABEL}.service" \
+    || [[ ! -S "${APP_SUPPORT}/spore.sock" ]]; then
+    systemctl status "${SERVICE_LABEL}.service" --no-pager >&2 || true
+    die "spored did not become ready. Check /var/log/spore-os/${SERVICE_LABEL}.err.log and journalctl -u ${SERVICE_LABEL}.service."
+fi
+success "spored is running and its socket is ready"
+
+if [[ -n "$REAL_USER" ]]; then
+    if ! sudo -H -u "$REAL_USER" \
+        XDG_RUNTIME_DIR="$XDG_RT" \
+        DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RT}/bus" \
+        systemctl --user is-active --quiet "$AGENT_SERVICE"; then
+        die "Hyphae is not running. Check: systemctl --user status $AGENT_SERVICE"
+    fi
+    success "Hyphae is running for ${REAL_USER}"
+fi
 
 # ---------------------------------------------------------------------------
 # 8. Create .desktop launcher entries for XDG-compliant desktop environments
