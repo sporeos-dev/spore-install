@@ -47,6 +47,11 @@ To uninstall:
 sudo macos/uninstall.sh
 ```
 
+For a development reinstall, set `DEV` to the directory containing the sibling
+repositories and run `macos/reinstall.sh` as your regular user. The build
+checks the parser and C client library before checking dependent projects;
+failures in those checks stop the build.
+
 ---
 
 ## Install (Linux)

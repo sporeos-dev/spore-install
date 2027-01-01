@@ -84,8 +84,20 @@ function Build-WindowsBinaries ([string]$BaseName, [string]$LinkerFlags = '') {
 }
 
 # ---------------------------------------------------------------------------
-# 0. Run centralized quick checks
+# 0. Build and test dependencies before checking dependent projects
 # ---------------------------------------------------------------------------
+$ClientLibsDir = Join-Path $env:DEV 'spore-client-libs'
+$ParserDir = Join-Path $ClientLibsDir 'parser'
+$SporeCDir = Join-Path $ClientLibsDir 'spore_c'
+if (-not (Test-Path -LiteralPath $ParserDir -PathType Container)) { Die "Parser source not found: $ParserDir" }
+if (-not (Test-Path -LiteralPath $SporeCDir -PathType Container)) { Die "spore_c source not found: $SporeCDir" }
+
+Step "Building and testing spore client libraries"
+& make -C $ParserDir check
+if ($LASTEXITCODE -ne 0) { Die "Parser checks failed - aborting build" }
+& make -C $SporeCDir check
+if ($LASTEXITCODE -ne 0) { Die "spore_c checks failed - aborting build" }
+
 Step "Running centralized quick checks"
 
 $ReleasesDir = Join-Path $env:DEV 'spore-os-releases'
@@ -95,6 +107,13 @@ if (-not (Test-Path $ReleasesDir)) { Die "spore-os-releases not found at $Releas
 if ($LASTEXITCODE -ne 0) {
     Warn 'Quick checks failed - continuing build'
 }
+
+Step "Building native spore client libraries"
+& make -C $ParserDir release
+if ($LASTEXITCODE -ne 0) { Die "Parser build failed - aborting build" }
+& make -C $SporeCDir release
+if ($LASTEXITCODE -ne 0) { Die "spore_c build failed - aborting build" }
+Success "Native spore client libraries built"
 
 # ---------------------------------------------------------------------------
 # 1. Build spored daemon

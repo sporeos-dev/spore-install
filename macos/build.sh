@@ -79,6 +79,8 @@ make_fat_client_libs() {
     local root="$1"
     local dist="$root/dist"
 
+    mkdir -p "$dist"
+
     echo "    Building parser (arm64 + x86_64)..."
     (
         cd "$root/parser"
@@ -120,8 +122,16 @@ make_fat_client_libs() {
 }
 
 # ---------------------------------------------------------------------------
-# 0. Run centralized quick checks
+# 0. Build and test dependencies before checking dependent projects
 # ---------------------------------------------------------------------------
+CLIENT_LIBS_DIR="$DEV/spore-client-libs"
+[[ -d "$CLIENT_LIBS_DIR/parser" ]] || die "spore-client-libs parser not found at $CLIENT_LIBS_DIR/parser"
+[[ -d "$CLIENT_LIBS_DIR/spore_c" ]] || die "spore-client-libs C interface not found at $CLIENT_LIBS_DIR/spore_c"
+
+step "Building and testing spore client libraries"
+make -C "$CLIENT_LIBS_DIR/parser" check || die "Parser checks failed — aborting build"
+make -C "$CLIENT_LIBS_DIR/spore_c" check || die "spore_c checks failed — aborting build"
+
 step "Running centralized quick checks"
 
 RELEASES_DIR="$DEV/spore-os-releases"
@@ -130,9 +140,6 @@ RELEASES_DIR="$DEV/spore-os-releases"
 if ! python3 "$RELEASES_DIR/automation/spore-quick/main.py"; then
     warn "Quick checks failed — continuing build"
 fi
-
-CLIENT_LIBS_DIR="$DEV/spore-client-libs"
-[[ -d "$CLIENT_LIBS_DIR" ]] || die "spore-client-libs not found at $CLIENT_LIBS_DIR"
 
 step "Making spore-client-libs fat (arm64 + x86_64)"
 make_fat_client_libs "$CLIENT_LIBS_DIR"

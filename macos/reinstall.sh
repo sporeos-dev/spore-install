@@ -4,7 +4,7 @@
 
 # reinstall.sh — Spore OS macOS dev reinstall helper
 # Uninstalls, cleans spore-client-libs/dist, rebuilds, and reinstalls.
-# Must be run with sudo.
+# Run as a regular user; this script invokes sudo for installation steps.
 
 set -euo pipefail
 
@@ -27,12 +27,15 @@ die()     { echo -e "${RED}✗ $*${NC}" >&2; exit 1; }
 # Must NOT be root — sudo is invoked internally so $DEV and user env are intact
 # ---------------------------------------------------------------------------
 [[ "$EUID" -ne 0 ]] || die "reinstall.sh must be run as yourself, not sudo.  Re-run: ./reinstall.sh"
+[[ -n "${DEV:-}" ]] || die "DEV environment variable is not set. Aborting."
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 DIST_DIR="$REPO_ROOT/dist"
 
-CLIENT_LIBS_DIST="$(cd "$REPO_ROOT/.." && pwd)/spore-client-libs/dist"
+CLIENT_LIBS_DIR="$DEV/spore-client-libs"
+[[ -d "$CLIENT_LIBS_DIR" ]] || die "spore-client-libs not found at $CLIENT_LIBS_DIR"
+CLIENT_LIBS_DIST="$CLIENT_LIBS_DIR/dist"
 
 # ---------------------------------------------------------------------------
 # 1. Uninstall — auto-confirm since this script is explicitly for reinstalling.
