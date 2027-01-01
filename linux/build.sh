@@ -87,6 +87,15 @@ step "Building and testing spore client libraries"
 make -C "$CLIENT_LIBS_DIR/parser" check || die "Parser checks failed — aborting build"
 make -C "$CLIENT_LIBS_DIR/spore_c" check || die "spore_c checks failed — aborting build"
 
+BUILD_SPORE_CPP=false
+if [[ ! -d "$CLIENT_LIBS_DIR/spore_cpp" ]]; then
+    warn "spore_cpp source not found — skipping C++ client"
+elif make -C "$CLIENT_LIBS_DIR/spore_cpp" check; then
+    BUILD_SPORE_CPP=true
+else
+    warn "spore_cpp checks failed — skipping C++ client release build"
+fi
+
 step "Running centralized quick checks"
 
 RELEASES_DIR="$DEV/spore-os-releases"
@@ -99,7 +108,14 @@ fi
 step "Building native spore client libraries"
 make -C "$CLIENT_LIBS_DIR/parser" release
 make -C "$CLIENT_LIBS_DIR/spore_c" release
-success "Native spore client libraries built"
+success "Native parser and spore_c libraries built"
+if [[ "$BUILD_SPORE_CPP" == true ]]; then
+    if make -C "$CLIENT_LIBS_DIR/spore_cpp" release; then
+        success "Native spore_cpp libraries built"
+    else
+        warn "spore_cpp build failed — continuing build"
+    fi
+fi
 
 # ---------------------------------------------------------------------------
 # 1. Build spored daemon

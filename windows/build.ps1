@@ -21,6 +21,13 @@ function Success ([string]$msg) { Write-Host "OK $msg" -ForegroundColor Green }
 function Warn    ([string]$msg) { Write-Host "!! $msg" -ForegroundColor Yellow }
 function Die     ([string]$msg) { Write-Host "ERROR: $msg" -ForegroundColor Red; exit 1 }
 
+function Invoke-OptionalCppMake ([string]$Target) {
+    # Handle native exit codes here even if PowerShell 7 treats them as errors.
+    $PSNativeCommandUseErrorActionPreference = $false
+    & make -C $SporeCppDir $Target | Out-Host
+    return ($LASTEXITCODE -eq 0)
+}
+
 # ---------------------------------------------------------------------------
 # Validate environment
 # ---------------------------------------------------------------------------
@@ -89,6 +96,7 @@ function Build-WindowsBinaries ([string]$BaseName, [string]$LinkerFlags = '') {
 $ClientLibsDir = Join-Path $env:DEV 'spore-client-libs'
 $ParserDir = Join-Path $ClientLibsDir 'parser'
 $SporeCDir = Join-Path $ClientLibsDir 'spore_c'
+$SporeCppDir = Join-Path $ClientLibsDir 'spore_cpp'
 if (-not (Test-Path -LiteralPath $ParserDir -PathType Container)) { Die "Parser source not found: $ParserDir" }
 if (-not (Test-Path -LiteralPath $SporeCDir -PathType Container)) { Die "spore_c source not found: $SporeCDir" }
 
@@ -97,6 +105,15 @@ Step "Building and testing spore client libraries"
 if ($LASTEXITCODE -ne 0) { Die "Parser checks failed - aborting build" }
 & make -C $SporeCDir check
 if ($LASTEXITCODE -ne 0) { Die "spore_c checks failed - aborting build" }
+
+$BuildSporeCpp = $false
+if (-not (Test-Path -LiteralPath $SporeCppDir -PathType Container)) {
+    Warn "spore_cpp source not found - skipping C++ client"
+} elseif (Invoke-OptionalCppMake 'check') {
+    $BuildSporeCpp = $true
+} else {
+    Warn "spore_cpp checks failed - skipping C++ client release build"
+}
 
 Step "Running centralized quick checks"
 
@@ -113,7 +130,14 @@ Step "Building native spore client libraries"
 if ($LASTEXITCODE -ne 0) { Die "Parser build failed - aborting build" }
 & make -C $SporeCDir release
 if ($LASTEXITCODE -ne 0) { Die "spore_c build failed - aborting build" }
-Success "Native spore client libraries built"
+Success "Native parser and spore_c libraries built"
+if ($BuildSporeCpp) {
+    if (Invoke-OptionalCppMake 'release') {
+        Success "Native spore_cpp libraries built"
+    } else {
+        Warn "spore_cpp build failed - continuing build"
+    }
+}
 
 # ---------------------------------------------------------------------------
 # 1. Build spored daemon

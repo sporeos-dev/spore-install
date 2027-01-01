@@ -29,6 +29,17 @@ This is the release repo — it produces the distributable artifacts as users in
 | Linux | In development |
 | Windows (amd64 + arm64) | In development |
 
+On all platforms, the build requires the parser and C client library. It also
+checks and builds `spore_cpp` when available; missing sources or failures warn
+without stopping the rest of the build.
+
+On macOS, the build also resolves dependencies, analyzes `spore_dart`, and
+runs its tests with the Dart SDK on `PATH` (Dart 3.14.4 or newer within 3.x).
+The tests build and exercise the native wrapper for the host architecture.
+Missing Dart tooling or sources and Dart check failures warn without stopping
+the build. The wrapper is not staged in the installer; Dart checks do not yet
+run on Linux or Windows.
+
 ---
 
 ## Install (macOS)
@@ -48,9 +59,7 @@ sudo macos/uninstall.sh
 ```
 
 For a development reinstall, set `DEV` to the directory containing the sibling
-repositories and run `macos/reinstall.sh` as your regular user. The build
-checks the parser and C client library before checking dependent projects;
-failures in those checks stop the build.
+repositories and run `macos/reinstall.sh` as your regular user.
 
 ---
 

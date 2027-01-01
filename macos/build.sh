@@ -117,9 +117,37 @@ make_fat_client_libs() {
          -output "$dist/libspore_c.a"
     rm -f "$dist/libspore_c_arm.a" "$dist/libspore_c_x86.a"
 
-    # Remove any dylibs so the Go linker uses only the static archives.
-    rm -f "$dist"/*.dylib
+    # Remove native dependency dylibs so the Go linker uses only static archives.
+    rm -f "$dist"/libspore_c.dylib "$dist"/libspore_parser.dylib
 }
+
+make_fat_spore_cpp() (
+    local root="$1"
+    local dist="$root/dist"
+    local arm_obj="source/spore_cpp_arm.o"
+    local x86_obj="source/spore_cpp_x86.o"
+
+    echo "    Building spore_cpp (arm64 + x86_64)..."
+    # The caller handles failure, so errexit does not apply inside this function.
+    cd "$root/spore_cpp" || exit 1
+    trap 'rm -f "$arm_obj" "$x86_obj" "$dist/libspore_cpp_arm.a" "$dist/libspore_cpp_x86.a" "$dist/libspore_cpp_arm.dylib" "$dist/libspore_cpp_x86.dylib"' EXIT
+    clang++ -std=c++17 -arch arm64 -fPIC -Iinclude -I../spore_c/include -O2 -DNDEBUG \
+        -c source/spore_cpp.cpp -o "$arm_obj" || exit 1
+    clang++ -std=c++17 -arch x86_64 -fPIC -Iinclude -I../spore_c/include -O2 -DNDEBUG \
+        -c source/spore_cpp.cpp -o "$x86_obj" || exit 1
+    ar rcs "$dist/libspore_cpp_arm.a" "$arm_obj" || exit 1
+    ar rcs "$dist/libspore_cpp_x86.a" "$x86_obj" || exit 1
+    clang++ -std=c++17 -arch arm64 -dynamiclib \
+        -Wl,-install_name,@rpath/libspore_cpp.dylib \
+        -o "$dist/libspore_cpp_arm.dylib" "$arm_obj" "$dist/libspore_c.a" "$dist/libspore_parser.a" || exit 1
+    clang++ -std=c++17 -arch x86_64 -dynamiclib \
+        -Wl,-install_name,@rpath/libspore_cpp.dylib \
+        -o "$dist/libspore_cpp_x86.dylib" "$x86_obj" "$dist/libspore_c.a" "$dist/libspore_parser.a" || exit 1
+    lipo -create "$dist/libspore_cpp_arm.a" "$dist/libspore_cpp_x86.a" \
+         -output "$dist/libspore_cpp.a" || exit 1
+    lipo -create "$dist/libspore_cpp_arm.dylib" "$dist/libspore_cpp_x86.dylib" \
+         -output "$dist/libspore_cpp.dylib" || exit 1
+)
 
 # ---------------------------------------------------------------------------
 # 0. Build and test dependencies before checking dependent projects
@@ -132,6 +160,30 @@ step "Building and testing spore client libraries"
 make -C "$CLIENT_LIBS_DIR/parser" check || die "Parser checks failed — aborting build"
 make -C "$CLIENT_LIBS_DIR/spore_c" check || die "spore_c checks failed — aborting build"
 
+BUILD_SPORE_CPP=false
+if [[ ! -d "$CLIENT_LIBS_DIR/spore_cpp" ]]; then
+    warn "spore_cpp source not found — skipping C++ client"
+elif make -C "$CLIENT_LIBS_DIR/spore_cpp" check; then
+    BUILD_SPORE_CPP=true
+else
+    warn "spore_cpp checks failed — skipping C++ client release build"
+fi
+
+SPORE_DART_DIR="$CLIENT_LIBS_DIR/spore_dart"
+if [[ ! -f "$SPORE_DART_DIR/pubspec.yaml" ]]; then
+    warn "spore_dart source not found — skipping Dart client"
+elif ! command -v dart >/dev/null 2>&1; then
+    warn "Dart SDK not on PATH — skipping spore_dart"
+else
+    step "Building and testing spore_dart"
+    # The FFI tests invoke the build hook and exercise the native wrapper.
+    if (cd "$SPORE_DART_DIR" && dart pub get && dart analyze && dart test); then
+        success "spore_dart checks passed"
+    else
+        warn "spore_dart checks failed — continuing build"
+    fi
+fi
+
 step "Running centralized quick checks"
 
 RELEASES_DIR="$DEV/spore-os-releases"
@@ -143,7 +195,14 @@ fi
 
 step "Making spore-client-libs fat (arm64 + x86_64)"
 make_fat_client_libs "$CLIENT_LIBS_DIR"
-success "spore-client-libs built"
+success "Universal parser and spore_c libraries built"
+if [[ "$BUILD_SPORE_CPP" == true ]]; then
+    if make_fat_spore_cpp "$CLIENT_LIBS_DIR"; then
+        success "Universal spore_cpp libraries built"
+    else
+        warn "spore_cpp build failed — continuing build"
+    fi
+fi
 
 # ---------------------------------------------------------------------------
 # 1. Build spored daemon

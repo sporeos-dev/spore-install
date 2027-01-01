@@ -27,8 +27,12 @@ func TestNativeLibrariesAreCheckedBeforeDependentProjects(t *testing.T) {
 	root := filepath.Dir(filepath.Dir(file))
 
 	for _, platform := range []string{"macos", "linux"} {
-		for _, fail := range []string{"", "parser", "spore_c"} {
-			t.Run(platform+"/"+fail, func(t *testing.T) {
+		cases := []string{"pass", "parser", "spore_c", "spore_cpp", "cpp-missing", "cpp-release"}
+		if platform == "macos" {
+			cases = append(cases, "dart-missing", "dart-test")
+		}
+		for _, scenario := range cases {
+			t.Run(platform+"/"+scenario, func(t *testing.T) {
 				dir := t.TempDir()
 				dev := filepath.Join(dir, "dev")
 				repo := filepath.Join(dir, "spore-install")
@@ -40,8 +44,18 @@ func TestNativeLibrariesAreCheckedBeforeDependentProjects(t *testing.T) {
 				}
 				build := filepath.Join(repo, platform, "build.sh")
 				writeFile(t, build, string(script), 0755)
-				for _, lib := range []string{"parser", "spore_c"} {
-					writeFile(t, filepath.Join(dev, "spore-client-libs", lib, "source", "test.cpp"), "", 0644)
+				for _, lib := range []string{"parser", "spore_c", "spore_cpp"} {
+					if lib != "spore_cpp" || scenario != "cpp-missing" {
+						writeFile(t, filepath.Join(dev, "spore-client-libs", lib, "source", "test.cpp"), "", 0644)
+					}
+				}
+				writeFile(t, filepath.Join(dev, "spore-client-libs", "spore_dart", "pubspec.yaml"), "", 0644)
+				if scenario != "dart-missing" {
+					writeFile(t, filepath.Join(bin, "dart"), `#!/bin/bash
+[[ "$PWD" == "$DEV/spore-client-libs/spore_dart" ]] || exit 1
+echo "dart $*" >> "$TRACE"
+if [[ "$1" == "test" && "$SCENARIO" == "dart-test" ]]; then exit 1; fi
+`, 0755)
 				}
 				for _, path := range []string{"spore-os-releases", "spore-os/spored"} {
 					if err := os.MkdirAll(filepath.Join(dev, path), 0755); err != nil {
@@ -51,7 +65,8 @@ func TestNativeLibrariesAreCheckedBeforeDependentProjects(t *testing.T) {
 				writeFile(t, filepath.Join(bin, "make"), `#!/bin/bash
 lib="$(basename "$2")"
 echo "make $lib $3" >> "$TRACE"
-if [[ "$3" == "check" && "$lib" == "$FAIL_CHECK" ]]; then exit 1; fi
+if [[ "$3" == "check" && "$lib" == "$SCENARIO" ]]; then exit 1; fi
+if [[ "$3" == "release" && "$lib" == "spore_cpp" && "$SCENARIO" == "cpp-release" ]]; then exit 1; fi
 mkdir -p "$DEV/spore-client-libs/dist"
 `, 0755)
 				writeFile(t, filepath.Join(bin, "python3"), `#!/bin/bash
@@ -68,7 +83,19 @@ exit 1
 				writeFile(t, filepath.Join(bin, "ar"), "#!/bin/bash\ntouch \"$2\"\n", 0755)
 				writeFile(t, filepath.Join(bin, "lipo"), `#!/bin/bash
 while [[ $# -gt 0 ]]; do
-    if [[ "$1" == "-output" ]]; then touch "$2"; exit; fi
+    if [[ "$1" == "-output" ]]; then
+        case "$2" in
+            */libspore_cpp.a)
+                echo "lipo spore_cpp archive" >> "$TRACE"
+                if [[ "$SCENARIO" == "cpp-release" ]]; then exit 1; fi
+                ;;
+            */libspore_cpp.dylib)
+                echo "lipo spore_cpp dylib" >> "$TRACE"
+                ;;
+        esac
+        touch "$2"
+        exit
+    fi
     shift
 done
 exit 1
@@ -76,8 +103,8 @@ exit 1
 				writeFile(t, filepath.Join(bin, "go"), "#!/bin/bash\necho 'go test' >> \"$TRACE\"\nexit 1\n", 0755)
 				cmd := exec.Command("bash", build)
 				cmd.Env = append(os.Environ(),
-					"DEV="+dev, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
-					"TRACE="+trace, "FAIL_CHECK="+fail, "REMOVE_DIST="+map[bool]string{true: "1", false: "0"}[platform == "macos"],
+					"DEV="+dev, "PATH="+bin+string(os.PathListSeparator)+"/usr/bin:/bin",
+					"TRACE="+trace, "SCENARIO="+scenario, "REMOVE_DIST="+map[bool]string{true: "1", false: "0"}[platform == "macos"],
 				)
 				output, err := cmd.CombinedOutput()
 				if err == nil {
@@ -88,20 +115,48 @@ exit 1
 					t.Fatal(err)
 				}
 				want := "make parser check\n"
-				if fail != "parser" {
+				if scenario != "parser" {
 					want += "make spore_c check\n"
 				}
-				if fail == "" {
+				if scenario == "parser" || scenario == "spore_c" {
+					if !strings.Contains(string(output), "checks failed") {
+						t.Fatalf("missing dependency failure message:\n%s", output)
+					}
+				} else {
+					if scenario != "cpp-missing" {
+						want += "make spore_cpp check\n"
+					}
+					if platform == "macos" && scenario != "dart-missing" {
+						want += "dart pub get\ndart analyze\ndart test\n"
+					}
 					want += "quick\n"
 					if platform == "linux" {
 						want += "make parser release\nmake spore_c release\n"
+					}
+					if scenario != "spore_cpp" && scenario != "cpp-missing" {
+						if platform == "linux" {
+							want += "make spore_cpp release\n"
+						} else {
+							want += "lipo spore_cpp archive\n"
+							if scenario != "cpp-release" {
+								want += "lipo spore_cpp dylib\n"
+							}
+						}
 					}
 					want += "go test\n"
 					if !strings.Contains(string(output), "spored tests failed") {
 						t.Fatalf("build did not reach dependent tests:\n%s", output)
 					}
-				} else if !strings.Contains(string(output), "checks failed") {
-					t.Fatalf("missing dependency failure message:\n%s", output)
+					warning := map[string]string{
+						"cpp-missing":  "spore_cpp source not found",
+						"spore_cpp":    "spore_cpp checks failed",
+						"cpp-release":  "spore_cpp build failed",
+						"dart-missing": "Dart SDK not on PATH",
+						"dart-test":    "spore_dart checks failed",
+					}[scenario]
+					if warning != "" && !strings.Contains(string(output), warning) {
+						t.Fatalf("missing optional dependency warning %q:\n%s", warning, output)
+					}
 				}
 				if string(log) != want {
 					t.Fatalf("commands:\n%s\nwant:\n%s\noutput:\n%s", log, want, output)
