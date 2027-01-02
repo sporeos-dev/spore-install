@@ -140,13 +140,16 @@ To remove the machine service and binaries:
 Start-Process powershell -Verb RunAs -ArgumentList '-ExecutionPolicy Bypass -File .\dist\uninstall-machine.ps1'
 ```
 
-For development, to unregister the current user, remove the existing machine
-installation, rebuild, reinstall, and register that user again in one step,
-run this from a non-elevated developer PowerShell:
+For development, run this from a regular (non-elevated) PowerShell in
+`windows`:
 
 ```powershell
 .\reinstall.ps1
 ```
+
+It builds first, then asks for administrator approval once to reinstall the
+machine components, and finally registers the current user. Machine data is
+preserved. If a step fails, fix the reported error and rerun the command.
 
 > [!NOTE]
 > `build.ps1` requires the `DEV` environment variable to be set, pointing to

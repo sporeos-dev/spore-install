@@ -41,6 +41,13 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\register-user.ps1
 
 Restart terminals to load PATH and PowerShell Tab hints.
 
+Hyphae runs as the signed-in user and grants SporeD's `LocalService` account
+limited access to query the Hyphae process. This lets SporeD verify the
+executable path and hash before accepting Hyphae's first connection. If Hyphae
+reports `FAIL binary verification unavailable`, rebuild or update the Windows
+distribution before reinstalling; reinstalling the same affected build will
+not fix the handshake.
+
 ## Uninstall
 
 In each user's **non-elevated** PowerShell in `dist`:

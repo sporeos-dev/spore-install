@@ -2,8 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # reinstall.ps1 -- Spore OS Windows development reinstall helper.
-# Unregisters the signed-in developer, removes the machine installation,
-# rebuilds, reinstalls the machine components, and registers that developer.
+# Builds first, then reinstalls the machine and current-user components.
 
 [Diagnostics.CodeAnalysis.SuppressMessageAttribute(
     'PSAvoidUsingWriteHost',
@@ -17,7 +16,6 @@ $ErrorActionPreference = 'Stop'
 
 function Step ([string]$Message) { Write-Host ""; Write-Host ">> $Message" -ForegroundColor Cyan }
 function Success ([string]$Message) { Write-Host "OK $Message" -ForegroundColor Green }
-function Warn ([string]$Message) { Write-Host "!! $Message" -ForegroundColor Yellow }
 function Die ([string]$Message) { Write-Host "ERROR: $Message" -ForegroundColor Red; exit 1 }
 
 function Test-IsAdministrator {
@@ -26,18 +24,31 @@ function Test-IsAdministrator {
     return $principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
-function Invoke-ElevatedScript ([string]$Path, [string]$AdditionalArguments = '') {
+function Invoke-ElevatedReinstall ([string]$UninstallScript, [string]$InstallScript) {
     $outputPath = Join-Path $env:TEMP "spore-elevated-$([guid]::NewGuid()).log"
-    $command = "& `"$Path`" $AdditionalArguments *> `"$outputPath`"; exit `$LASTEXITCODE"
-    $argumentList = "-NoProfile -ExecutionPolicy Bypass -Command `"$command`""
-
-    $process = Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -PassThru -ArgumentList $argumentList
+    $exe = $PowerShellExe.Replace("'", "''")
+    $uninstall = $UninstallScript.Replace("'", "''")
+    $install = $InstallScript.Replace("'", "''")
+    $output = $outputPath.Replace("'", "''")
+    $command = @"
+& '$exe' -NoProfile -ExecutionPolicy Bypass -File '$uninstall' -Force *> '$output'
+if (`$LASTEXITCODE -ne 0) { exit `$LASTEXITCODE }
+& '$exe' -NoProfile -ExecutionPolicy Bypass -File '$install' *>> '$output'
+exit `$LASTEXITCODE
+"@
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
     try {
+        try {
+            $process = Start-Process -FilePath $PowerShellExe -Verb RunAs -Wait -PassThru `
+                -ArgumentList "-NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded"
+        } catch {
+            Die "Could not start the elevated reinstall: $($_.Exception.Message). Rerun reinstall.ps1 to complete user registration."
+        }
+        if (Test-Path -LiteralPath $outputPath) {
+            Get-Content -LiteralPath $outputPath | ForEach-Object { Write-Host $_ }
+        }
         if ($process.ExitCode -ne 0) {
-            if (Test-Path -LiteralPath $outputPath) {
-                Get-Content -LiteralPath $outputPath | Write-Host
-            }
-            Die "Elevated script failed: $Path (exit code $($process.ExitCode))"
+            Die "Machine reinstall failed (exit code $($process.ExitCode)). Fix the error above and rerun reinstall.ps1."
         }
     } finally {
         if (Test-Path -LiteralPath $outputPath) {
@@ -53,6 +64,7 @@ if (Test-IsAdministrator) {
 $ScriptDir = $PSScriptRoot
 $RepoRoot = Split-Path -Parent $ScriptDir
 $DistDir = Join-Path $RepoRoot 'dist'
+$PowerShellExe = (Get-Command powershell.exe -CommandType Application).Source
 $UninstallScript = Join-Path $DistDir 'uninstall-machine.ps1'
 $BuildScript = Join-Path $ScriptDir 'build.ps1'
 $InstallScript = Join-Path $DistDir 'install-machine.ps1'
@@ -63,41 +75,32 @@ if (-not (Test-Path -LiteralPath $BuildScript)) {
     Die "Required script is missing: $BuildScript"
 }
 
-if (Test-Path -LiteralPath $UnregisterUserScript) {
-    Step 'Unregistering the current user'
-    & $UnregisterUserScript
-    if (-not $?) {
-        Die "User unregistration failed: $UnregisterUserScript"
-    }
-    Success 'Current user unregistered'
-} else {
-    Step 'Skipping user unregistration'
-    Warn "No prior distribution user unregistration script found at $UnregisterUserScript"
-}
-
-if (Test-Path -LiteralPath $UninstallScript) {
-    Step 'Uninstalling the current installation'
-    Invoke-ElevatedScript $UninstallScript '-Force'
-    Success 'Current installation removed'
-} else {
-    Step 'Skipping uninstall'
-    Warn "No prior distribution uninstall script found at $UninstallScript"
-}
-
 Step 'Building a fresh distribution'
-& $BuildScript
-
-if (-not (Test-Path -LiteralPath $InstallScript) -or -not (Test-Path -LiteralPath $RegisterUserScript)) {
-    Die "Build did not produce the required installation scripts"
+& $PowerShellExe -NoProfile -ExecutionPolicy Bypass -File $BuildScript
+if ($LASTEXITCODE -ne 0) {
+    Die "Build failed (exit code $LASTEXITCODE); the existing installation was not changed."
 }
 
-Step 'Installing the fresh machine distribution'
-Invoke-ElevatedScript $InstallScript
+foreach ($required in @($UninstallScript, $InstallScript, $UnregisterUserScript, $RegisterUserScript)) {
+    if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
+        Die "Build did not produce the required script: $required"
+    }
+}
+
+Step 'Stopping the current user and removing their registration'
+& $PowerShellExe -NoProfile -ExecutionPolicy Bypass -File $UnregisterUserScript
+if ($LASTEXITCODE -ne 0) {
+    Die "User unregistration failed (exit code $LASTEXITCODE); machine installation was not changed."
+}
+
+Step 'Reinstalling machine components (approve the Windows administrator prompt)'
+Write-Host 'Waiting for the machine reinstall; its output will appear here when it finishes.'
+Invoke-ElevatedReinstall $UninstallScript $InstallScript
 
 Step 'Registering the current user'
-& $RegisterUserScript
-if (-not $?) {
-    Die "User registration failed: $RegisterUserScript"
+& $PowerShellExe -NoProfile -ExecutionPolicy Bypass -File $RegisterUserScript
+if ($LASTEXITCODE -ne 0) {
+    Die "User registration failed (exit code $LASTEXITCODE). Fix the error above and rerun reinstall.ps1."
 }
 
 Write-Host ""
